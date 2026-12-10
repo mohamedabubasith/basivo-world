@@ -31,7 +31,7 @@ async function at(page, ms) {
 }
 
 ;(async () => {
-  const browser = await chromium.launch()
+  const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
 
   // 1. Desktop, dark, at 5.5s: the deepest moment of the loop.
   let { ctx, page, errors } = await open(browser, { width: 1440, height: 900, scheme: 'dark' })
@@ -43,13 +43,16 @@ async function at(page, ms) {
   await at(page, 5500)
   s = await inspect(page)
   check(s.mode === 'demo', `mode is demo (${s.mode})`)
-  check(s.actors.length === 7, `7 agents on stage (${s.actors.length})`)
+  check(s.actors.length === 11, `11 agents on stage (${s.actors.length})`)
   check(Math.max(...s.actors.map(a => a.depth)) === 3, 'reaches depth 3')
   check(s.actors.find(a => a.id === 'main').shown === 'waiting', 'main is shown waiting while blocked')
   check(s.actors.find(a => a.id === 'b1').shown === 'running', 'background indexer works alongside')
-  check(/depth 3/.test(s.stats) && /6 helpers/.test(s.stats), `HUD: ${s.stats}`)
+  check(/depth 3/.test(s.stats) && /10 helpers/.test(s.stats), `HUD: ${s.stats}`)
   check(/demo/i.test(s.status), `status says demo: ${s.status}`)
-  check(s.rooms.length === 3 && s.rooms[0].title === 'Main office', `three rooms, the main office first ${JSON.stringify(s.rooms)}`)
+  // One room per kind of work, as Haiku names it: the three testing helpers together,
+  // though one of them was spawned by the reviewer.
+  const tests = s.rooms.find(r => r.title === 'Tests')
+  check(s.rooms.length === 5 && tests?.desks === 3, `five rooms by kind of work, Tests with 3 desks ${JSON.stringify(s.rooms)}`)
   await page.screenshot({ path: `${SHOTS}/demo-1440-dark-5.5s.png` })
 
   // Hover the tester once it is seated at its desk: the tooltip shows its detail.
@@ -129,14 +132,16 @@ async function at(page, ms) {
   check(s.actors.find(a => a.id === 'main').shown === 'idle', 'main is idle at 19s')
   check(s.actors.filter(a => a.shown === 'waiting').length === 0, 'nobody waiting at the end')
   check(s.actors.find(a => a.id === 'l1').shown === 'failed', 'the linter stays failed')
-  check(s.inbox === 2, `the boss's inbox holds the two reports from its own team (${s.inbox})`)
   // Agents with nothing to do take breaks: a coffee, a chat, the boss at the bookshelf.
   const breaks = new Set()
   for (let ms = 19250; ms <= 21750; ms += 250) {
     await at(page, ms)
-    for (const t of (await inspect(page)).trips) if (['coffee', 'chat', 'stroll'].includes(t.kind)) breaks.add(`${t.id}:${t.kind}`)
+    for (const t of (await inspect(page)).trips) if (['coffee', 'chat', 'stroll', 'sofa', 'pong'].includes(t.kind)) breaks.add(`${t.id}:${t.kind}`)
     if (ms === 20500) await page.screenshot({ path: `${SHOTS}/demo-1440-dark-breaks.png` })
   }
+  // By the loop's end every report has walked in, even one held up by a break.
+  s = await inspect(page)
+  check(s.inbox === 6, `the boss's inbox holds the six reports from its direct helpers (${s.inbox})`)
   check(breaks.size >= 2, `idle agents get up for breaks (${[...breaks].join(', ')})`)
   check(errors.length === 0, `no console or page errors (${errors.length}) ${errors.slice(0, 2).join(' | ')}`)
   await ctx.close()

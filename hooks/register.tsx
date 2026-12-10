@@ -82,6 +82,26 @@ function flushStreams($: EngineInterface): Promise<void> {
   )
 }
 let poll: { cancel: () => void } | null = null
+// The grouping timer, and whether a Haiku call is out.
+let grouper: { cancel: () => void } | null = null
+let isGrouping = false
+
+// Asks Haiku which room each new helper belongs in. Runs off a timer, never inside a
+// hook, so no tool call or turn ever waits on it.
+async function groupNew($: EngineInterface): Promise<void> {
+  const w = await read($, world)
+  const todo = W.ungrouped(w).slice(0, 8)
+  if (todo.length === 0) return
+  const r = await $.model.complete({
+    model: 'haiku',
+    prompt: W.groupPrompt(todo, W.groupNames(w)),
+    schema: W.GROUP_SCHEMA,
+    maxTokens: 400,
+    timeoutMs: 20_000,
+  })
+  const groups = W.parseGroups(r.isAnswered ? r.text : '', todo.map(a => a.id))
+  await change($, (w, at) => W.setGroups(w, groups, at))
+}
 
 async function publishState($: EngineInterface): Promise<void> {
   const dir = await read($, browserDir)
@@ -180,6 +200,16 @@ export const register: Register = on => {
     await sync($).catch(() => {})
     // Statuses can change with no event, such as a helper the person stopped; poll the
     // roster, but only while some helper is still live.
+    grouper?.cancel()
+    grouper = $.clock.every(1500, () => {
+      if (isGrouping) return
+      isGrouping = true
+      void groupNew($)
+        .catch(() => {})
+        .finally(() => {
+          isGrouping = false
+        })
+    })
     poll?.cancel()
     poll = $.clock.every(2000, () => {
       void (async () => {
@@ -249,6 +279,20 @@ export const register: Register = on => {
       )
     }
   })
+
+  // A permission prompt the person must answer: the agent waits on them, not on a
+  // helper, and the browser says so. Only watches; the verdict always passes through.
+  on('tool.check', async ($, e, next) => {
+    const verdict = await next(e)
+    if (verdict.decision === 'ask' && e.tool_use_id && e.approver === 'person') {
+      await ensure($, e.agentId)
+      await change($, (w, at) => W.asking(w, e.agentId, e.tool, at))
+    }
+    return verdict
+  }).catch(($, e, next) => next(e))
+  // ponytail: the ask clears when the call ends (toolEnd), so an approved long command
+  // still reads "needs you" until it finishes; clear it at tool.run once that event
+  // can be hooked from a mod (the validator refuses it on this build).
 
   on('turn.step', async function* ($, e, next) {
     // Every chunk passes on untouched; thinking and text are copied into the feed.

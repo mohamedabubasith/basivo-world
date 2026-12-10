@@ -49,6 +49,13 @@ export type Agent = {
   feed: FeedItem[]
   toolCalls: number
   tokens: Tokens
+  // The tool waiting on the person's yes or no, while its permission prompt is open.
+  asking?: string | null
+  // How full the context window is: the input size of the agent's latest request.
+  context?: number
+  // The room it sits in: a short name for its kind of work, chosen by Haiku in the
+  // background. Absent until asked; '' when Haiku gave none (the page uses the type).
+  group?: string
   model: string | null
   startedAt: number
   lastAt: number

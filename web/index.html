@@ -215,6 +215,84 @@
   #theme .moon { transform: rotate(-90deg) scale(0.4); opacity: 0; }
   :root[data-dark="1"] #theme .sun { transform: rotate(90deg) scale(0.4); opacity: 0; }
   :root[data-dark="1"] #theme .moon { transform: none; opacity: 1; }
+  /* Needs you: orange, the one colour nothing else uses, and it pulses. */
+  :root { --ask: #ea580c; }
+  .bubble.asking { color: #fff; background: var(--ask); border-color: var(--ask); animation: ask-glow 1.1s ease-in-out infinite; }
+  .stat.ask { color: #fff; background: var(--ask); border-color: var(--ask); }
+  .stat.ask b { color: #fff; }
+  @keyframes ask-glow { 50% { box-shadow: 0 0 0 6px rgb(234 88 12 / 0.25); } }
+
+  /* Context: a thin bar under the name, amber past 60%, red past 85%. */
+  .tag .ctx { width: 100%; min-width: 44px; height: 3px; margin-top: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
+  .tag .ctx i { display: block; height: 100%; background: var(--ok); }
+  .tag .ctx.warm i { background: var(--warn); }
+  .tag .ctx.hot i { background: var(--bad); }
+  /* A tag that would cover another shrinks to its name. */
+  .tag.tucked { padding: 1px 6px; opacity: 0.55; box-shadow: none; }
+  .tag.tucked .d, .tag.tucked .ctx { display: none; }
+
+  /* Find: any agent by name, type or job. */
+  #find { pointer-events: auto; position: relative; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px 0 10px;
+    border-radius: 999px; border: 1px solid var(--border); background: var(--card); backdrop-filter: blur(6px); color: var(--muted); }
+  #find:focus-within { border-color: var(--primary); }
+  #find > svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  #find input { width: 150px; border: 0; outline: 0; background: none; color: var(--fg); font: inherit; font-size: 12.5px; }
+  #find input::-webkit-search-cancel-button { display: none; }
+  #find kbd { font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); }
+  #find:focus-within kbd { display: none; }
+  #find-list { position: absolute; top: 36px; left: 0; min-width: 260px; margin: 0; padding: 4px; list-style: none; z-index: 6;
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); backdrop-filter: blur(10px); }
+  #find-list li { display: flex; gap: 10px; justify-content: space-between; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; cursor: pointer; color: var(--fg); }
+  #find-list li.on, #find-list li:hover { background: color-mix(in srgb, var(--primary) 14%, transparent); }
+  #find-list li.none { color: var(--muted); cursor: default; background: none; }
+  #find-list .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #find-list .st { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  #find-list .st.running { color: var(--ok); }
+  #find-list .st.asking { color: var(--ask); font-weight: 600; }
+  #find-list .st.failed { color: var(--bad); }
+
+  /* The chime switch, beside the theme switch. */
+  #sound { pointer-events: auto; width: 34px; height: 34px; border-radius: 999px; cursor: pointer; display: grid; place-items: center; padding: 0;
+    border: 1px solid var(--border); background: var(--card); color: var(--fg); backdrop-filter: blur(6px); }
+  #sound:hover { border-color: var(--primary); }
+  #sound svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #sound[aria-pressed="true"] .off, #sound[aria-pressed="false"] .on { display: none; }
+
+  /* Replay: a slider through everything this page has seen. */
+  #replay { position: fixed; left: 22px; right: 76px; bottom: 60px; z-index: 3; display: flex; align-items: center; gap: 10px;
+    height: 40px; padding: 0 12px 0 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--card);
+    backdrop-filter: blur(6px); box-shadow: var(--shadow); max-width: 720px; font-size: 12px; color: var(--muted); }
+  body.panel-open #replay { right: 516px; }
+  #replay button { cursor: pointer; border: 0; background: none; color: var(--fg); font: inherit; }
+  #replay-play { width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center; padding: 0; background: color-mix(in srgb, var(--primary) 16%, transparent) !important; }
+  #replay-play svg { width: 14px; height: 14px; fill: currentColor; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  #replay-play .pause, #replay-play.is-playing .play { display: none; }
+  #replay-play.is-playing .pause { display: block; }
+  #replay-range { flex: 1; min-width: 60px; accent-color: var(--primary); }
+  #replay-time { font-family: var(--mono); min-width: 64px; text-align: right; color: var(--fg); }
+  #replay.replaying #replay-time { color: var(--primary); }
+  #replay-live { font-weight: 600; color: var(--primary) !important; white-space: nowrap; }
+
+  @media (max-width: 560px) {
+    #find input { width: 110px; }
+    #find kbd { display: none; }
+    #replay { right: 70px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .bubble.asking { animation: none; } }
+
+  /* Zoom: in, out, and back to the whole office. */
+  #zoom {
+    position: fixed; right: 22px; bottom: 60px; z-index: 3; display: grid; gap: 6px;
+  }
+  body.panel-open #zoom { right: 462px; }
+  #zoom button {
+    width: 34px; height: 34px; border-radius: 999px; cursor: pointer; display: grid; place-items: center; padding: 0;
+    border: 1px solid var(--border); background: var(--card); color: var(--fg); backdrop-filter: blur(6px);
+  }
+  #zoom button:hover { border-color: var(--primary); }
+  #zoom button:active { transform: scale(0.96); }
+  #zoom svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  @media (max-width: 560px) { #zoom { bottom: 96px; } body.panel-open #zoom { display: none; } }
   /* The old picture, shrinking into the switch while the new one shows beneath. */
   #fade { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
   body, .stat, .tag, .bubble, .sign, #panel, #tip, #theme, .p-person, .p-now, .p-pill {
@@ -249,7 +327,17 @@
 <header id="hud">
   <h1 class="brand">basivo <span>world</span></h1>
   <div id="stats"></div>
+  <div id="find" role="combobox" aria-haspopup="listbox" aria-owns="find-list">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="find-q" type="search" placeholder="Find an agent" aria-label="Find an agent" autocomplete="off" spellcheck="false">
+    <kbd aria-hidden="true">/</kbd>
+    <ul id="find-list" role="listbox" hidden></ul>
+  </div>
   <div id="status" role="status">Starting</div>
+  <button id="sound" class="round" type="button" aria-pressed="true" aria-label="Mute the needs-you chime" title="Chime when an agent needs you">
+    <svg class="on" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+    <svg class="off" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/></svg>
+  </button>
   <button id="theme" type="button" aria-label="Switch to dark mode">
     <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
     <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
@@ -261,12 +349,28 @@
 
 <footer id="legend" aria-hidden="true">
   <span><b>Boss</b> = main session, in the glass cabin</span>
-  <span><b>Room</b> = one manager's team</span>
+  <span><b>Room</b> = helpers doing the same kind of work</span>
   <span><b>Walking with a paper</b> = taking the job, or bringing the report</span>
   <span class="wide"><b>Paper on a desk</b> = cost, one sheet per ×10 tokens</span>
   <span><b>Coffee or a chat</b> = idle, on a break</span>
-  <span class="wide">Click anyone to follow them · drag to turn · scroll to zoom</span>
+  <span class="wide">Click anyone to follow them · drag to turn · scroll or pinch to zoom · Shift-drag or two fingers to move</span>
 </footer>
+
+<div id="replay" role="group" aria-label="Replay the session" hidden>
+  <button id="replay-play" type="button" aria-label="Play the session back">
+    <svg class="play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8Z"/></svg>
+    <svg class="pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
+  </button>
+  <input id="replay-range" type="range" min="0" max="0" step="1" value="0" aria-label="When in the session">
+  <span id="replay-time">Live</span>
+  <button id="replay-live" type="button" hidden>Back to live</button>
+</div>
+
+<div id="zoom" role="group" aria-label="Zoom">
+  <button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in (+)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out (−)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+  <button id="zoom-fit" type="button" aria-label="Show the whole office" title="Whole office (0)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+</div>
 
 <div id="tip" role="tooltip" hidden></div>
 <aside id="panel" aria-label="Agent detail" hidden><div id="panel-body"></div></aside>

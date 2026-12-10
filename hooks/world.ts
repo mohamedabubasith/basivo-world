@@ -75,6 +75,72 @@ function patch(w: World, id: string, at: number, fn: (a: Agent) => Agent): World
   return { ...w, updatedAt: at, agents: { ...w.agents, [id]: fn(agent) } }
 }
 
+// ---- grouping: Haiku names each helper's kind of work, in the background ----
+
+const GROUP_MAX = 24
+
+// Helpers not yet given a group, oldest first.
+export function ungrouped(w: World): Agent[] {
+  return w.order.map(id => w.agents[id]).filter((a): a is Agent => a !== undefined && a.id !== MAIN && a.group === undefined)
+}
+
+export function groupNames(w: World): string[] {
+  return [...new Set(Object.values(w.agents).map(a => a.group).filter((g): g is string => Boolean(g)))]
+}
+
+export const GROUP_SCHEMA = {
+  type: 'object',
+  properties: {
+    groups: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { id: { type: 'string' }, group: { type: 'string' } },
+        required: ['id', 'group'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['groups'],
+  additionalProperties: false,
+} as const
+
+export function groupPrompt(todo: readonly Agent[], existing: readonly string[]): string {
+  const lines = todo.map(a => {
+    const asked = a.feed.find(f => f.kind === 'prompt')?.text ?? ''
+    return JSON.stringify({ id: a.id, type: a.type, task: a.label, prompt: head(asked, 300) })
+  })
+  return [
+    'Sort these coding-agent helpers into rooms by the kind of work they do.',
+    'Give each a group: one or two plain words in Title Case, such as Frontend, Tests, Docs, Review, Search, Database.',
+    existing.length ? `Rooms that exist (reuse one when it fits): ${existing.join(', ')}` : 'No rooms exist yet.',
+    'Keep the number of rooms small: put like work together.',
+    'Answer as JSON: {"groups":[{"id":"...","group":"..."}]}, one entry per helper.',
+    '',
+    ...lines,
+  ].join('\n')
+}
+
+// Haiku's answer as id → group. A helper it left out, or a reply that is not whole,
+// gets '' so it is not asked about again: the page falls back to its type.
+export function parseGroups(text: string, ids: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = Object.fromEntries(ids.map(id => [id, '']))
+  try {
+    const parsed = JSON.parse(text) as { groups?: { id?: unknown; group?: unknown }[] }
+    for (const g of parsed.groups ?? []) {
+      if (typeof g.id !== 'string' || typeof g.group !== 'string' || !(g.id in out)) continue
+      out[g.id] = g.group.replace(/[^\p{L}\p{N} &/+-]/gu, '').trim().slice(0, GROUP_MAX)
+    }
+  } catch {}
+  return out
+}
+
+export function setGroups(w: World, groups: Record<string, string>, at: number): World {
+  let next = w
+  for (const [id, group] of Object.entries(groups)) next = patch(next, id, at, a => ({ ...a, group }))
+  return next
+}
+
 export function spawn(
   w: World,
   s: {
@@ -190,7 +256,14 @@ export function toolStart(
 }
 
 export function toolEnd(w: World, agentId: string | undefined, at: number): World {
-  return patch(w, loopOf(agentId), at, a => ({ ...a, tool: null, what: null, lastAt: at }))
+  return patch(w, loopOf(agentId), at, a => ({ ...a, tool: null, what: null, asking: null, lastAt: at }))
+}
+
+// A permission prompt opened for this agent's tool call (tool), or closed (null).
+export function asking(w: World, agentId: string | undefined, tool: string | null, at: number): World {
+  const id = loopOf(agentId)
+  if ((w.agents[id]?.asking ?? null) === tool) return w
+  return patch(w, id, at, a => ({ ...a, asking: tool, lastAt: at }))
 }
 
 export function addUsage(
@@ -208,7 +281,9 @@ export function addUsage(
   })
   const id = loopOf(agentId)
   if (!w.agents[id]) return { ...w, updatedAt: at, unattributed: add(w.unattributed) }
-  return patch(w, id, at, a => ({ ...a, tokens: add(a.tokens), model: model ?? a.model, lastAt: at }))
+  // One request's whole input is what its context held.
+  const context = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
+  return patch(w, id, at, a => ({ ...a, tokens: add(a.tokens), context, model: model ?? a.model, lastAt: at }))
 }
 
 export function complete(w: World, agentId: string | undefined, reason: TurnEnd, at: number): World {
@@ -223,6 +298,7 @@ export function complete(w: World, agentId: string | undefined, reason: TurnEnd,
     status,
     tool: null,
     what: null,
+    asking: null,
     feed: (a.feed ?? []).map(f => (f.live ? { ...f, live: false } : f)).slice(-FEED_DONE),
     lastAt: at,
     endedAt: at,
@@ -261,6 +337,7 @@ export function reconcile(w: World, roster: readonly RosterEntry[], at: number):
       return {
         ...a,
         status,
+        asking: isOver ? null : (a.asking ?? null),
         parentId: r.parentId ?? a.parentId ?? MAIN,
         tool: isOver ? null : a.tool,
         what: isOver ? null : a.what,
