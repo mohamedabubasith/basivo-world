@@ -6,12 +6,16 @@ const Demo = (() => {
   const LOOP = 22_000
   // id, parent, type, what it was asked, background?, from, to, how it ended
   const CAST = [
-    ['b1', 'main', 'indexer', 'index the repository', true, 600, 15_000, 'done'],
-    ['r1', 'main', 'reviewer', 'review the change for issue #42', false, 1_200, 13_000, 'done'],
-    ['t1', 'r1', 'tester', 'write the missing tests', false, 2_400, 9_500, 'done'],
-    ['s1', 'r1', 'security', 'check the new endpoint', false, 2_800, 11_000, 'done'],
-    ['x1', 't1', 'Explore', 'find the existing fixtures', false, 4_000, 7_000, 'done'],
-    ['l1', 't1', 'linter', 'run the type checker', false, 5_000, 8_000, 'failed'],
+    ['b1', 'main', 'indexer', 'index the repository', true, 600, 15_000, 'done', 'Search'],
+    ['r1', 'main', 'reviewer', 'review the change for issue #42', false, 1_200, 13_000, 'done', 'Review'],
+    ['t1', 'r1', 'tester', 'write the missing tests', false, 2_400, 9_500, 'done', 'Tests'],
+    ['s1', 'r1', 'security', 'check the new endpoint', false, 2_800, 11_000, 'done', 'Review'],
+    ['x1', 't1', 'Explore', 'find the existing fixtures', false, 4_000, 7_000, 'done', 'Tests'],
+    ['l1', 't1', 'linter', 'run the type checker', false, 5_000, 8_000, 'failed', 'Tests'],
+    ['f1', 'main', 'tester', 'build the settings page', false, 1_500, 16_000, 'done', 'Frontend'],
+    ['f2', 'main', 'linter', 'fix the dark theme colours', false, 1_800, 14_000, 'done', 'Frontend'],
+    ['f3', 'main', 'Explore', 'find the old CSS', false, 2_000, 12_000, 'done', 'Frontend'],
+    ['d1', 'main', 'indexer', 'update the README', false, 2_200, 15_500, 'done', 'Docs'],
   ]
   const TOOLS = {
     main: ['Read', 'Grep', 'Agent'],
@@ -70,7 +74,7 @@ const Demo = (() => {
     const t = wall % LOOP
     const epoch = wall - t
     const agents = []
-    const make = (id, parentId, type, label, isBackground, from, to, ending) => {
+    const make = (id, parentId, type, label, isBackground, from, to, ending, group) => {
       const isOver = t >= to
       const worked = Math.max(0, Math.min(t, to) - from) / 1000
       const [i, o, cr] = RATE[type]
@@ -90,7 +94,9 @@ const Demo = (() => {
         const tool = tools[k % tools.length]
         recent.push({ tool, what: WHAT[type][tool] ?? null, at: epoch + Math.max(from, k * 1_100 - shift) })
       }
-      const tool = isOver ? null : tools[step % tools.length]
+      // The security check stops at a web fetch and waits for the person's yes.
+      const asking = id === 's1' && t >= 6_000 && t < 8_500 ? 'WebFetch' : null
+      const tool = isOver ? null : asking ?? tools[step % tools.length]
       // The live activity, as the mod records it: the prompt, then per step a thought
       // and a tool call with its result. The step under way streams: its thought grows,
       // then its tool runs with no result yet.
@@ -114,6 +120,7 @@ const Demo = (() => {
         id,
         parentId,
         type,
+        group,
         label,
         status: isOver ? ending : 'running',
         isBackground,
@@ -123,6 +130,9 @@ const Demo = (() => {
         feed,
         toolCalls: Math.floor(worked / 1.1),
         tokens,
+        asking,
+        // What its latest request held: the prompt plus everything read so far.
+        context: Math.round(9_000 + (cr + i * 6) * worked * 0.9),
         model: type === 'main' ? 'opus' : type === 'Explore' || type === 'indexer' ? 'haiku' : 'sonnet',
         startedAt: epoch + from,
         lastAt: wall,

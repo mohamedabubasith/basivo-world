@@ -162,3 +162,38 @@ test('the live feed keeps lines in order, updates one in place, and closes when 
   expect(W.tail('a'.repeat(50) + 'END', 10)).toBe('…aaaaaaEND')
   expect(W.head('export TOKEN=abc123 && run', 100)).not.toContain('abc123')
 })
+
+test('a permission prompt marks the agent until its call ends or the agent finishes', async () => {
+  let w = W.asking(crew(), 'p1', 'Bash', 7)
+  expect(find(W.view(w, 8), 'p1')?.asking).toBe('Bash')
+  expect(W.asking(w, 'p1', 'Bash', 9)).toBe(w)
+  expect(find(W.view(W.toolEnd(w, 'p1', 9), 10), 'p1')?.asking).toBe(null)
+  w = W.complete(w, 'p1', 'answer', 9)
+  expect(find(W.view(w, 10), 'p1')?.asking).toBe(null)
+  expect(find(W.view(W.asking(crew(), undefined, 'Edit', 7), 8), 'main')?.asking).toBe('Edit')
+})
+
+test('context is the latest request input, cache included, not the running total', async () => {
+  let w = crew()
+  expect(find(W.view(w, 7), 'p1')?.context).toBe(1300)
+  w = W.addUsage(w, 'p1', usage(10, 5, 2000, 0), 'haiku', 8)
+  expect(find(W.view(w, 9), 'p1')?.context).toBe(2010)
+})
+
+test('helpers wait for a group, and a Haiku answer fills it in', async () => {
+  let w = crew()
+  expect(W.ungrouped(w).map(a => a.id)).toEqual(['r1', 'p1', 'bg'])
+  const prompt = W.groupPrompt(W.ungrouped(w), [])
+  expect(prompt).toContain('"task":"review"')
+  const groups = W.parseGroups('{"groups":[{"id":"r1","group":"Review!"},{"id":"bg","group":"Search"},{"id":"zz","group":"X"}]}', ['r1', 'p1', 'bg'])
+  // p1 was left out: '' so it is not asked again; an unknown id is ignored.
+  expect(groups).toEqual({ r1: 'Review', p1: '', bg: 'Search' })
+  w = W.setGroups(w, groups, 20)
+  expect(W.ungrouped(w)).toEqual([])
+  expect(W.groupNames(w)).toEqual(['Review', 'Search'])
+  expect(find(W.view(w, 21), 'r1')?.group).toBe('Review')
+})
+
+test('a reply that is not whole JSON leaves every helper to its type', async () => {
+  expect(W.parseGroups('{"groups":[{"id":"r1",', ['r1'])).toEqual({ r1: '' })
+})

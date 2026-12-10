@@ -1,5 +1,5 @@
 // basivo-world: a Claude Code session as a 3D office. Main is the boss, at a big desk
-// in a glass cabin. Each manager's helpers share a room, one desk each. A new helper
+// in a glass cabin. Helpers doing like work share a room, one desk each. A new helper
 // takes its brief at its manager's desk and walks the corridors to its own; when it
 // is done it walks the report back, and the paper lands on the manager's desk.
 // Reads window.__BASIVO_WORLD__, which the mod rewrites in state.js beside this page,
@@ -23,6 +23,8 @@
   const CORR = 2.6 // the corridor in front of each row of rooms
   const DEPTH = 5.4 // a room, back wall to front
   const COL = 2.7 // one desk's width of floor
+  const ROWD = 3.0 // one more row of desks, front to back
+  const LOUNGE = 3.6 // the lounge along the front of the building, front to back
   const PAD = 1.1 // floor either side of a room's desks
   const BOSS_W = 8
   const WALL_H = 2.6 // the building's outer back and left walls
@@ -51,6 +53,16 @@
   let pointer = null
   let drag = null
   let plan = { rooms: [], seats: new Map(), W: BOSS_W + HALL + 1, D: DEPTH + CORR, key: '' }
+  // Replay: every state this page received, oldest first. replayAt is the one shown, or
+  // null for live. ponytail: kept in this tab's memory from when it opened, capped at
+  // HISTORY; write a history file from the mod if replays must survive a reload.
+  const HISTORY = 3000
+  const history = []
+  let latest = null
+  let replayAt = null
+  let playing = null
+  // An agent picked in Find: the camera flies to it on the next frame.
+  let focusId = null
   let builtKey = ''
   let boxes = []
 
@@ -81,6 +93,7 @@
   ring.rotation.x = -Math.PI / 2
   ring.visible = false
   scene.add(ring)
+  const alertGeo = new THREE.RingGeometry(0.5, 0.72, 40)
   if (renderer) {
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
     renderer.shadowMap.enabled = true
@@ -88,9 +101,12 @@
     renderer.outputEncoding = THREE.sRGBEncoding
   }
 
-  // Camera: a fixed tilt, a yaw you can drag, and a zoom you can scroll.
+  // Camera: a fixed tilt, a yaw you can drag, a zoom (wheel, pinch, buttons) and a pan
+  // (Shift- or right-drag, two fingers), in the camera's own units.
   let yaw = Math.PI / 4
   let zoom = 1
+  const pan = [0, 0]
+  let lastFit = null // the fit the camera was last framed with, so a zoom can keep a point still
   const TILT = 0.6
 
   // ---- palette: day in light mode, night in dark mode ----------------------
@@ -118,7 +134,7 @@
           wood: '#c79b6c', woodDark: '#b5895c', glass: '#bfe1ff', frame: '#5d6676', rug: '#8b5cf6',
           desk: '#cfa77c', leg: '#5f5146', chair: '#3d4556', monitor: '#272b33', screenOn: '#38bdf8', screenOff: '#1f2530',
           paper: '#fbfaf6', paperLit: '#a78bfa', plant: '#4f9d69', plantDark: '#3b7d51', pot: '#b5734a', shelf: '#7c5a3c',
-          window: '#a9d8f5', trousers: '#3b4252', violet: '#7c3aed', gold: '#f2b705', carpetL: 84, carpetS: 28,
+          window: '#a9d8f5', trousers: '#3b4252', violet: '#7c3aed', gold: '#f2b705', carpetL: 80, carpetS: 42,
           hemi: [0xffffff, 0x8a7a66, 1.0], sun: [0xfff2dd, 0.95], exposure: 1,
         }
   }
@@ -287,6 +303,7 @@
     chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
     book: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
     file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8M16 17H8M10 9H8"/>',
+    bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   }
   function icon(name) {
     const t = document.createElement('template')
@@ -313,7 +330,7 @@
       script.remove()
       const next = window.__BASIVO_WORLD__
       hasLoaded = true
-      if (next && (!view || next.updatedAt !== view.updatedAt)) apply(next)
+      if (next && (!latest || next.updatedAt !== latest.updatedAt)) source(next)
       setMode('live')
     }
     script.onerror = () => {
@@ -321,6 +338,138 @@
       setMode(hasLoaded ? 'lost' : 'connecting')
     }
     document.head.appendChild(script)
+  }
+
+  // Every new state is kept for replay; it is drawn unless a replay is showing.
+  function source(next) {
+    latest = next
+    // The live feed is the heavy part and a replay has no panel to show it in full.
+    history.push({ ...next, agents: next.agents.map(({ feed, recent, ...a }) => a) })
+    if (history.length > HISTORY) {
+      history.shift()
+      if (replayAt !== null) replayAt = Math.max(0, replayAt - 1)
+    }
+    if (replayAt === null) apply(next)
+    syncReplay()
+  }
+
+  const replay = { bar: el('replay'), range: el('replay-range'), time: el('replay-time'), play: el('replay-play'), live: el('replay-live') }
+  const clockOf = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  function syncReplay() {
+    replay.bar.hidden = history.length < 2
+    const max = history.length - 1
+    replay.range.max = String(max)
+    replay.range.value = String(replayAt ?? max)
+    replay.bar.classList.toggle('replaying', replayAt !== null)
+    replay.time.textContent = replayAt === null ? 'Live' : clockOf(history[replayAt].updatedAt)
+    replay.play.setAttribute('aria-label', playing ? 'Pause the replay' : 'Play the session back')
+    replay.play.classList.toggle('is-playing', Boolean(playing))
+    replay.live.hidden = replayAt === null
+    renderStatus()
+  }
+  function showAt(i) {
+    if (i >= history.length - 1) return goLive()
+    replayAt = Math.max(0, i)
+    apply(history[replayAt])
+    syncReplay()
+  }
+  function goLive() {
+    stopPlay()
+    replayAt = null
+    if (latest) apply(latest)
+    syncReplay()
+  }
+  function stopPlay() {
+    clearInterval(playing)
+    playing = null
+  }
+  replay.range.addEventListener('input', () => {
+    stopPlay()
+    showAt(Number(replay.range.value))
+  })
+  replay.play.addEventListener('click', () => {
+    if (playing) {
+      stopPlay()
+      syncReplay()
+      return
+    }
+    if (replayAt === null) showAt(0)
+    playing = setInterval(() => showAt((replayAt ?? 0) + 1), 200)
+    syncReplay()
+  })
+  replay.live.addEventListener('click', goLive)
+
+  // ---- find: any agent, by name, type or job -------------------------------
+
+  const find = { q: el('find-q'), list: el('find-list') }
+  let findPick = 0
+  function findMatches() {
+    const q = find.q.value.trim().toLowerCase()
+    if (!q || !view) return []
+    return view.agents
+      .filter(a => [a.label, a.type, a.id === 'main' ? 'boss main' : a.id].some(s => s && s.toLowerCase().includes(q)))
+      .slice(0, 8)
+  }
+  function renderFind() {
+    const found = findMatches()
+    findPick = Math.min(findPick, Math.max(0, found.length - 1))
+    find.list.hidden = !find.q.value.trim()
+    find.list.replaceChildren(
+      ...(found.length
+        ? found.map((a, i) => {
+            const li = h('li', i === findPick ? 'on' : '')
+            li.setAttribute('role', 'option')
+            li.setAttribute('aria-selected', String(i === findPick))
+            const s = stateOf(a, Date.now())
+            li.append(h('span', 'nm', a.id === 'main' ? 'Boss' : nameOf(a)), h('span', `st ${s?.cls ?? ''}`, s?.text ?? a.shown))
+            li.addEventListener('pointerdown', e => {
+              e.preventDefault()
+              pickFound(a.id)
+            })
+            return li
+          })
+        : [h('li', 'none', 'Nobody by that name')]),
+    )
+  }
+  function pickFound(id) {
+    follow(id)
+    focusId = id
+    find.q.value = ''
+    find.list.hidden = true
+    find.q.blur()
+  }
+  find.q.addEventListener('input', () => {
+    findPick = 0
+    renderFind()
+  })
+  find.q.addEventListener('blur', () => setTimeout(() => (find.list.hidden = true), 100))
+  find.q.addEventListener('keydown', e => {
+    const found = findMatches()
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      findPick = (findPick + (e.key === 'ArrowDown' ? 1 : -1) + found.length) % Math.max(1, found.length)
+      renderFind()
+    } else if (e.key === 'Enter' && found[findPick]) {
+      pickFound(found[findPick].id)
+    } else if (e.key === 'Escape') {
+      find.q.value = ''
+      find.list.hidden = true
+      find.q.blur()
+      e.stopPropagation()
+    }
+  })
+
+  // Fly to the agent picked in Find: zoom in on it, then bring it to the middle.
+  function flyToFocus() {
+    const actor = focusId ? actors.get(focusId) : null
+    focusId = null
+    if (!actor || !lastFit) return
+    const p = actor.person.g.position
+    const s = toScreen(p.x, 1, p.z)
+    zoomAt(Math.max(zoom, 2.2) / zoom, s[0], s[1])
+    const c = stageCentre()
+    panBy(c[0] - s[0], c[1] - s[1])
+    fitCamera()
   }
 
   // The status line changes the moment the mode does, not on the next second's tick.
@@ -337,11 +486,11 @@
   // an agent's own chair, and in front of a manager's desk, where a visitor stands.
   const homeOf = id => () => {
     const s = plan.seats.get(id)
-    return s ? { x: s.x, z: s.stand, room: s.room } : null
+    return s ? { x: s.x, z: s.stand, room: s.room, lane: s.lane } : null
   }
   const visitOf = id => () => {
     const s = plan.seats.get(id)
-    return s ? { x: s.x + s.visit[0], z: s.visit[1], room: s.room, face: [s.x, s.deskZ] } : null
+    return s ? { x: s.x + s.visit[0], z: s.visit[1], room: s.room, lane: s.lane, face: [s.x, s.deskZ] } : null
   }
 
   // Break spots. The coffee corner of a row is in the hallway, against the outer wall,
@@ -385,6 +534,14 @@
     }
     const mates = seat.room.members.filter(id => id !== a.id && actors.has(id))
     const isChat = mates.length > 0 && pick % 3 === 0
+    // One break in three (not chats) is in the lounge: a sofa, or a game of ping-pong.
+    const spots = loungeSpots()
+    if (!isChat && pick % 3 === 1 && spots.length) {
+      const i = (pick >>> 4) % spots.length
+      const to = () => loungeSpots()[i] ?? null
+      actor.legs.push({ kind: spots[i].kind, from: home, to, hold: hold + 2000 }, { kind: 'back', from: to, to: home, hold: 0 })
+      return
+    }
     const to = isChat ? visitOf(mates[(pick >>> 3) % mates.length]) : coffeeOf(a.id)
     actor.legs.push({ kind: isChat ? 'chat' : 'coffee', from: home, to, hold }, { kind: 'back', from: to, to: home, hold: 0 })
   }
@@ -436,18 +593,27 @@
   // ---- the floor plan ------------------------------------------------------
 
   // The boss's cabin first; then each manager's helpers share a room, in the order the
-  // managers were spawned. Rooms flow into rows like words into lines, at whatever row
-  // width lets the building fill the screen best.
+  // managers were spawned. A big team sits in rows of desks, a block about as wide as
+  // it is deep, never one long line. Rooms flow into rows like words into lines, at
+  // whatever row width lets the building fill the screen best.
+  const colsFor = n => (n <= 4 ? n : Math.ceil(Math.sqrt(n)))
+  const depthOf = r => DEPTH + (Math.ceil(r.members.length / r.cols) - 1) * ROWD
+  const rowDepth = list => Math.max(...list.map(depthOf))
   function layout(agents, managerOf) {
     const byId = new Map(agents.map(a => [a.id, a]))
     const teams = new Map()
+    // One room per group of like work. The mod asks Haiku for an agent's group from its
+    // task; until it answers (or if it cannot), the agent's type stands in.
     for (const a of agents) {
       if (a.id === 'main') continue
-      const m = managerOf(a) ?? 'main'
-      teams.set(m, [...(teams.get(m) ?? []), a.id])
+      const g = a.group || cap(a.type || 'team')
+      teams.set(g, [...(teams.get(g) ?? []), a.id])
     }
-    const all = [{ id: 'main', kind: 'boss', members: ['main'], w: BOSS_W }]
-    for (const [m, ids] of teams) all.push({ id: m, kind: 'team', members: ids, w: ids.length * COL + PAD * 2 })
+    const all = [{ id: 'main', kind: 'boss', members: ['main'], cols: 1, w: BOSS_W }]
+    for (const [g, ids] of teams) {
+      const cols = colsFor(ids.length)
+      all.push({ id: `g:${g}`, label: g, kind: 'team', members: ids, cols, w: cols * COL + PAD * 2 })
+    }
 
     const pack = cap => {
       const rows = [[]]
@@ -470,7 +636,7 @@
     for (let cap = Math.max(...all.map(r => r.w)); cap <= total + 0.01; cap += 1) {
       const packed = pack(cap)
       const W = HALL + Math.max(...packed.map(list => list.reduce((s, r) => s + r.w, 0))) + 0.6
-      const D = packed.length * (DEPTH + CORR)
+      const D = packed.reduce((s, list) => s + rowDepth(list) + CORR, 0) + LOUNGE
       const sw = (W + D) * 0.71
       const sh = (W + D) * 0.71 * Math.sin(TILT) + WALL_H
       const score = Math.min(aspect / sw, 1 / sh)
@@ -481,23 +647,27 @@
     }
     const widest = Math.max(...rows.map(list => list.reduce((s, r) => s + r.w, 0)))
     const W = HALL + widest + 0.6
-    const D = rows.length * (DEPTH + CORR)
+    // The lounge takes the strip in front of the last corridor.
+    const lounge = rows.reduce((s, list) => s + rowDepth(list) + CORR, 0)
+    const D = lounge + LOUNGE
     const rooms = []
     const seats = new Map()
+    let z = 0
     rows.forEach((list, f) => {
       let x = HALL + (widest - list.reduce((s, r) => s + r.w, 0)) / 2
-      const z = f * (DEPTH + CORR)
+      // Every room in a row is as deep as the deepest, so they share one corridor.
+      const depth = rowDepth(list)
       for (const room of list) {
-        const lead = byId.get(room.id)
         Object.assign(room, {
           x,
           z,
+          depth,
           row: f,
           door: x + room.w / 2,
-          aisle: z + DEPTH - 1.0,
-          corr: z + DEPTH + CORR / 2,
-          name: room.kind === 'boss' ? "Boss's cabin" : room.id === 'main' ? 'Main office' : `${cap(lead?.type ?? 'team')} team`,
-          hue: room.id === 'main' ? 265 : hueOf(lead?.type ?? ''),
+          aisle: z + depth - 1.0,
+          corr: z + depth + CORR / 2,
+          name: room.kind === 'boss' ? "Boss's cabin" : room.label,
+          hue: room.kind === 'boss' ? 265 : hueOf(room.label),
         })
         room.members.forEach((id, i) => {
           if (room.kind === 'boss') {
@@ -505,17 +675,21 @@
             const sx = x + room.w / 2
             seats.set(id, { x: sx, deskZ: z + 2.5, chairZ: z + 1.65, stand: z + 1.0, facing: 0, visit: [0.9, z + 3.6], room, isBoss: true })
           } else {
-            // Helpers face the back wall, so their screens face you.
-            const sx = x + PAD + COL * (i + 0.5)
-            seats.set(id, { x: sx, deskZ: z + 1.8, chairZ: z + 2.6, stand: z + 3.3, facing: Math.PI, visit: [1.05, z + 2.75], room, isBoss: false })
+            // Helpers face the back wall, so their screens face you. Rows of desks fill
+            // from the back; walkers use the gap beside the desk (the lane) to get past
+            // the rows in front.
+            const sx = x + PAD + COL * ((i % room.cols) + 0.5)
+            const dz = z + Math.floor(i / room.cols) * ROWD
+            seats.set(id, { x: sx, lane: sx + COL / 2, deskZ: dz + 1.8, chairZ: dz + 2.6, stand: dz + 3.3, facing: Math.PI, visit: [1.05, dz + 2.75], room, isBoss: false })
           }
         })
         rooms.push(room)
         x += room.w
       }
+      z += depth + CORR
     })
-    const key = rooms.map(r => `${r.id}:${r.x.toFixed(2)},${r.z},${r.w}`).join('|') + `|${W}|${D}`
-    return { rooms, seats, W, D, key }
+    const key = rooms.map(r => `${r.id}:${r.x.toFixed(2)},${r.z},${r.w},${r.depth}`).join('|') + `|${W}|${D}`
+    return { rooms, seats, W, D, key, lounge }
   }
 
   // Everything that does not move: the slab, outer walls with windows, each room's
@@ -523,39 +697,68 @@
   function build() {
     building.clear()
     const { W, D, rooms } = plan
-    mesh(box(W, 0.2, D), mat(pal.corridor), W / 2, -0.1, D / 2, building)
+    // The plot the building stands on, then an oak-plank floor for the halls.
+    mesh(box(W + 2.4, 0.3, D + 2.4), mat(pal.isDark ? '#141821' : '#cdc6b8'), W / 2, -0.36, D / 2, building)
+    const planks = plankTexture()
+    planks.repeat.set(W / 3, D / 3)
+    mesh(box(W, 0.2, D), new THREE.MeshStandardMaterial({ map: planks, roughness: 0.7 }), W / 2, -0.1, D / 2, building)
     // The outer back and left walls, full height, with windows.
     mesh(box(W, WALL_H, 0.2), mat(pal.wall), W / 2, WALL_H / 2, -0.1, building)
     mesh(box(0.2, WALL_H, D), mat(pal.wall), -0.1, WALL_H / 2, D / 2, building)
     mesh(box(W + 0.2, 0.08, 0.24), mat(pal.cap), W / 2 - 0.1, WALL_H + 0.04, -0.1, building)
     mesh(box(0.24, 0.08, D), mat(pal.cap), -0.1, WALL_H + 0.04, D / 2, building)
-    const glow = pal.isDark ? { emissive: pal.window, emissiveIntensity: 0.6 } : {}
-    for (let x = 1.6; x < W - 1; x += 3.2) mesh(box(1.8, 1.0, 0.05), mat(pal.window, glow), x, 1.55, 0.02, building)
-    for (let z = 1.6; z < D - 1; z += 3.2) mesh(box(0.05, 1.0, 1.8), mat(pal.window, glow), 0.02, 1.55, z, building)
+    // Windows show the sky at this hour: dawn, day, dusk or night.
+    const sky = skyNow()
+    const glow = { emissive: sky, emissiveIntensity: pal.isDark || isNight() ? 0.7 : 0.25 }
+    const frameM = mat(pal.frame)
+    // The back wall's right end holds the clock and the whiteboard, not windows.
+    for (let x = 1.6; x < W - 5.6; x += 3.2) {
+      mesh(box(1.8, 1.2, 0.05), mat(sky, glow), x, 1.55, 0.02, building)
+      mesh(box(0.05, 1.2, 0.08), frameM, x, 1.55, 0.04, building)
+      mesh(box(1.9, 0.06, 0.16), frameM, x, 0.93, 0.06, building)
+    }
+    for (let z = 1.6; z < D - 1; z += 3.2) {
+      mesh(box(0.05, 1.2, 1.8), mat(sky, glow), 0.02, 1.55, z, building)
+      mesh(box(0.08, 1.2, 0.05), frameM, 0.04, 1.55, z, building)
+      mesh(box(0.16, 0.06, 1.9), frameM, 0.06, 0.93, z, building)
+    }
     // The low outer front and right walls: a cutaway, so you can see in.
     mesh(box(W, 0.3, 0.15), mat(pal.cap), W / 2, 0.15, D, building)
     mesh(box(0.15, 0.3, D), mat(pal.cap), W, 0.15, D / 2, building)
 
     // A coffee corner per row, in the hallway against the outer wall.
     for (const c of new Set(rooms.map(r => r.corr))) coffeeCorner(c)
+    if (plan.lounge !== undefined) {
+      loungeArea(plan.lounge, W)
+      kitchen(plan.lounge, W)
+    }
+    whiteboard(W)
+    wallClock(W)
     for (const r of rooms) {
       const cx = r.x + r.w / 2
-      const cz = r.z + DEPTH / 2
+      const cz = r.z + r.depth / 2
       if (r.kind === 'boss') {
-        mesh(box(r.w - 0.1, 0.04, DEPTH - 0.1), mat(pal.wood), cx, 0.02, cz, building)
-        for (let z = r.z + 0.6; z < r.z + DEPTH; z += 0.6) mesh(box(r.w - 0.1, 0.045, 0.02), mat(pal.woodDark), cx, 0.02, z, building)
+        mesh(box(r.w - 0.1, 0.04, r.depth - 0.1), mat(pal.wood), cx, 0.02, cz, building)
+        for (let z = r.z + 0.6; z < r.z + r.depth; z += 0.6) mesh(box(r.w - 0.1, 0.045, 0.02), mat(pal.woodDark), cx, 0.02, z, building)
         const rug = mesh(box(3.6, 0.02, 2.6), mat(pal.rug, { transparent: true, opacity: 0.35 }), cx, 0.05, r.z + 2.3, building)
         rug.castShadow = false
         glassWalls(r)
         bookshelf(r.x + 1.2, r.z + 0.35)
-        plant(r.x + 0.6, r.z + DEPTH - 0.6)
+        plant(r.x + 0.6, r.z + r.depth - 0.6)
         plant(r.x + r.w - 0.6, r.z + 0.6)
         sofa(r.x + r.w - 1.0, r.z + 3.6)
       } else {
+        // The team's carpet, a darker border round it, its sign on the back wall and a
+        // pool of light over every desk.
+        const edge = `hsl(${r.hue}, ${pal.carpetS + 10}%, ${pal.carpetL - (pal.isDark ? 6 : 14)}%)`
         const carpet = `hsl(${r.hue}, ${pal.carpetS}%, ${pal.carpetL}%)`
-        mesh(box(r.w - 0.1, 0.04, DEPTH - 0.1), mat(carpet), cx, 0.02, cz, building)
+        mesh(box(r.w - 0.1, 0.04, r.depth - 0.1), mat(edge), cx, 0.02, cz, building)
+        mesh(box(r.w - 0.6, 0.045, r.depth - 0.6), mat(carpet), cx, 0.022, cz, building)
         partitions(r)
-        plant(r.x + r.w - 0.55, r.z + DEPTH - 0.55)
+        roomSign(r)
+        r.members.forEach((id, i) => lightPool(r.x + PAD + COL * ((i % r.cols) + 0.5), r.z + Math.floor(i / r.cols) * ROWD + 2.2))
+        plant(r.x + r.w - 0.55, r.z + r.depth - 0.55)
+        plant(r.x + 0.55, r.z + 0.55)
       }
     }
     // Light and shadow that cover the whole building.
@@ -571,19 +774,130 @@
   // A room's walls: back and sides as low partitions with a cap, the front lower still
   // and broken by the door.
   function partitions(r) {
-    const m = mat(pal.partition)
-    const capM = mat(pal.cap)
-    const wall = (w, hgt, d, x, z) => {
-      mesh(box(w, hgt, d), m, x, hgt / 2, z, building)
-      mesh(box(w + 0.02, 0.05, d + 0.02), capM, x, hgt + 0.025, z, building)
+    const base = mat(pal.partition)
+    const rail = mat(pal.frame)
+    const glass = mat(pal.glass, { transparent: true, opacity: 0.2, roughness: 0.1, depthWrite: false })
+    const band = mat(`hsl(${r.hue}, 60%, ${pal.isDark ? 50 : 58}%)`, { transparent: true, opacity: 0.6, depthWrite: false })
+    const H = PART_H + 0.35
+    const wall = (w, d, x, z) => {
+      mesh(box(w, 0.42, d), base, x, 0.21, z, building)
+      const g = mesh(box(w, H - 0.42, d * 0.4), glass, x, 0.42 + (H - 0.42) / 2, z, building)
+      g.castShadow = false
+      const b = mesh(box(w, 0.1, d * 0.5), band, x, 0.98, z, building)
+      b.castShadow = false
+      mesh(box(w + 0.02, 0.04, d + 0.02), rail, x, H, z, building)
     }
-    if (r.z > 0) wall(r.w, PART_H, 0.1, r.x + r.w / 2, r.z)
-    wall(0.1, PART_H, DEPTH, r.x, r.z + DEPTH / 2)
-    wall(0.1, PART_H, DEPTH, r.x + r.w, r.z + DEPTH / 2)
+    const low = (w, d, x, z) => {
+      mesh(box(w, 0.42, d), base, x, 0.21, z, building)
+      mesh(box(w + 0.02, 0.04, d + 0.02), rail, x, 0.44, z, building)
+    }
+    if (r.z > 0) wall(r.w, 0.1, r.x + r.w / 2, r.z)
+    wall(0.1, r.depth, r.x, r.z + r.depth / 2)
+    wall(0.1, r.depth, r.x + r.w, r.z + r.depth / 2)
     const d0 = r.door - 0.75
     const d1 = r.door + 0.75
-    wall(d0 - r.x, 0.4, 0.1, (r.x + d0) / 2, r.z + DEPTH)
-    wall(r.x + r.w - d1, 0.4, 0.1, (d1 + r.x + r.w) / 2, r.z + DEPTH)
+    low(d0 - r.x, 0.1, (r.x + d0) / 2, r.z + r.depth)
+    low(r.x + r.w - d1, 0.1, (d1 + r.x + r.w) / 2, r.z + r.depth)
+    for (const [x, z] of [[r.x, r.z], [r.x + r.w, r.z], [r.x, r.z + r.depth], [r.x + r.w, r.z + r.depth]]) mesh(box(0.07, H, 0.07), rail, x, H / 2, z, building)
+  }
+
+  // The team's name on its back wall, in its colour.
+  function roomSign(r) {
+    const c = document.createElement('canvas')
+    c.width = 512
+    c.height = 96
+    const g = c.getContext('2d')
+    g.fillStyle = `hsl(${r.hue}, 55%, ${pal.isDark ? 38 : 46}%)`
+    g.beginPath()
+    g.roundRect(0, 0, 512, 96, 18)
+    g.fill()
+    g.fillStyle = '#ffffff'
+    g.font = '700 52px system-ui, -apple-system, sans-serif'
+    g.textBaseline = 'middle'
+    g.fillText(r.name, 28, 50)
+    g.font = '500 30px system-ui, -apple-system, sans-serif'
+    g.textAlign = 'right'
+    g.globalAlpha = 0.8
+    g.fillText(`${r.members.length}`, 484, 52)
+    const tex = new THREE.CanvasTexture(c)
+    tex.encoding = THREE.sRGBEncoding
+    tex.anisotropy = 4
+    const w = Math.min(r.w - 0.8, 2.6)
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(w, w * 96 / 512), new THREE.MeshBasicMaterial({ map: tex, transparent: true }))
+    face.position.set(r.x + 0.4 + w / 2, 1.25, r.z + 0.09)
+    building.add(face)
+  }
+
+  // A soft warm pool of light on the floor, as from a lamp overhead.
+  const poolTex = (() => {
+    const c = document.createElement('canvas')
+    c.width = c.height = 128
+    const g = c.getContext('2d')
+    const r = g.createRadialGradient(64, 64, 0, 64, 64, 64)
+    r.addColorStop(0, 'rgba(255,226,170,1)')
+    r.addColorStop(1, 'rgba(255,226,170,0)')
+    g.fillStyle = r
+    g.fillRect(0, 0, 128, 128)
+    return new THREE.CanvasTexture(c)
+  })()
+  function lightPool(x, z) {
+    const m = new THREE.Mesh(geo('pool', () => new THREE.PlaneGeometry(2.6, 2.6)), new THREE.MeshBasicMaterial({ map: poolTex, transparent: true, opacity: pal.isDark ? 0.3 : 0.08, blending: THREE.AdditiveBlending, depthWrite: false }))
+    m.rotation.x = -Math.PI / 2
+    m.position.set(x, 0.06, z)
+    building.add(m)
+  }
+
+  function plankTexture() {
+    const c = document.createElement('canvas')
+    c.width = c.height = 256
+    const g = c.getContext('2d')
+    const base = pal.isDark ? [52, 44, 38] : [226, 214, 196]
+    for (let row = 0; row < 8; row += 1) {
+      for (let k = -1; k < 3; k += 1) {
+        const v = ((row * 7 + k * 13) % 5) * (pal.isDark ? 3 : 5) - 8
+        g.fillStyle = `rgb(${base[0] + v},${base[1] + v},${base[2] + v})`
+        const x = k * 128 + (row % 2) * 64
+        g.fillRect(x, row * 32, 128, 32)
+        g.fillStyle = pal.isDark ? 'rgba(0,0,0,0.35)' : 'rgba(90,60,30,0.18)'
+        g.fillRect(x, row * 32, 2, 32)
+      }
+      g.fillStyle = pal.isDark ? 'rgba(0,0,0,0.4)' : 'rgba(90,60,30,0.22)'
+      g.fillRect(0, row * 32, 256, 2)
+    }
+    const t = new THREE.CanvasTexture(c)
+    t.wrapS = t.wrapT = THREE.RepeatWrapping
+    t.encoding = THREE.sRGBEncoding
+    return t
+  }
+
+  const hourNow = () => new Date().getHours() + new Date().getMinutes() / 60
+  const isNight = () => hourNow() < 6 || hourNow() >= 19.5
+  function skyNow() {
+    if (pal.isDark) return '#1e3a5f'
+    const h = hourNow()
+    if (isNight()) return '#27406b'
+    if (h < 8) return '#f6c39a'
+    if (h < 17) return '#a9d8f5'
+    return '#f4a582'
+  }
+
+  // A kitchen at the right end of the lounge: counter with a sink and a coffee machine,
+  // a fridge, and stools.
+  function kitchen(z0, W) {
+    const x = W - 0.55
+    const z = z0 + 1.9
+    const white = mat(pal.isDark ? '#3a4150' : '#f4f2ee')
+    mesh(box(0.7, 0.9, 2.4), white, x, 0.45, z, building)
+    mesh(box(0.76, 0.05, 2.46), mat(pal.woodDark), x, 0.92, z, building)
+    mesh(box(0.4, 0.02, 0.5), mat('#9ca3af', { metalness: 0.6, roughness: 0.3 }), x, 0.95, z - 0.5, building)
+    mesh(box(0.3, 0.38, 0.28), mat('#1f2937'), x + 0.05, 1.14, z + 0.55, building)
+    mesh(box(0.05, 0.05, 0.05), mat('#f59e0b', { emissive: '#f59e0b', emissiveIntensity: 0.9 }), x - 0.11, 1.25, z + 0.55, building)
+    mesh(box(0.75, 1.85, 0.75), mat('#cbd5e1', { metalness: 0.4, roughness: 0.35 }), x, 0.925, z0 + 0.45, building)
+    mesh(box(0.03, 0.6, 0.04), mat('#64748b'), x - 0.39, 1.2, z0 + 0.7, building)
+    for (const dz of [-0.6, 0.1, 0.8]) {
+      mesh(geo('stoolTop', () => new THREE.CylinderGeometry(0.2, 0.2, 0.06, 16)), mat(pal.chair), x - 0.85, 0.72, z + dz, building)
+      mesh(geo('stoolLeg', () => new THREE.CylinderGeometry(0.03, 0.05, 0.7, 8)), mat(pal.leg), x - 0.85, 0.35, z + dz, building)
+    }
   }
 
   // The boss's cabin: glass on every side, framed, with a door at the front.
@@ -598,13 +912,13 @@
       mesh(box(w + 0.04, 0.06, d + 0.04), frame, x, 0.03, z, building)
     }
     if (r.z > 0) pane(r.w, 0.06, r.x + r.w / 2, r.z)
-    pane(0.06, DEPTH, r.x, r.z + DEPTH / 2)
-    pane(0.06, DEPTH, r.x + r.w, r.z + DEPTH / 2)
+    pane(0.06, r.depth, r.x, r.z + r.depth / 2)
+    pane(0.06, r.depth, r.x + r.w, r.z + r.depth / 2)
     const d0 = r.door - 0.8
     const d1 = r.door + 0.8
-    pane(d0 - r.x, 0.06, (r.x + d0) / 2, r.z + DEPTH)
-    pane(r.x + r.w - d1, 0.06, (d1 + r.x + r.w) / 2, r.z + DEPTH)
-    for (const [x, z] of [[r.x, r.z], [r.x + r.w, r.z], [r.x, r.z + DEPTH], [r.x + r.w, r.z + DEPTH], [d0, r.z + DEPTH], [d1, r.z + DEPTH]]) {
+    pane(d0 - r.x, 0.06, (r.x + d0) / 2, r.z + r.depth)
+    pane(r.x + r.w - d1, 0.06, (d1 + r.x + r.w) / 2, r.z + r.depth)
+    for (const [x, z] of [[r.x, r.z], [r.x + r.w, r.z], [r.x, r.z + r.depth], [r.x + r.w, r.z + r.depth], [d0, r.z + r.depth], [d1, r.z + r.depth]]) {
       mesh(box(0.08, H, 0.08), frame, x, H / 2, z, building)
     }
   }
@@ -637,15 +951,154 @@
     }
   }
 
-  function sofa(x, z) {
+  // A sofa along z, its back on the +x side (flip: on the -x side).
+  function sofa(x, z, flip = false) {
     const m = mat(pal.isDark ? '#3b3f58' : '#8e9ab5')
     mesh(box(0.8, 0.4, 1.8), m, x, 0.2, z, building)
-    mesh(box(0.2, 0.75, 1.8), m, x + 0.3, 0.375, z, building)
+    mesh(box(0.2, 0.75, 1.8), m, x + (flip ? -0.3 : 0.3), 0.375, z, building)
     mesh(box(0.8, 0.55, 0.2), m, x, 0.275, z - 0.9, building)
     mesh(box(0.8, 0.55, 0.2), m, x, 0.275, z + 0.9, building)
   }
 
+  // The lounge along the front: two sofas round a low table, a ping-pong table, plants.
+  // Idle agents come here on a break (loungeSpots says where they sit and stand).
+  const loungeAt = (z0, W) => ({ sofaA: HALL + 1.3, table: HALL + 2.6, sofaB: HALL + 3.9, z: z0 + 2.2, pong: Math.min(W - 4.4, HALL + 8) })
+  function loungeArea(z0, W) {
+    const L = loungeAt(z0, W)
+    const rug = mesh(box(4.2, 0.02, 2.8), mat(pal.rug, { transparent: true, opacity: 0.3 }), L.table, 0.03, L.z, building)
+    rug.castShadow = false
+    sofa(L.sofaA, L.z, true)
+    sofa(L.sofaB, L.z)
+    mesh(box(0.9, 0.36, 1.3), mat(pal.woodDark), L.table, 0.18, L.z, building)
+    mesh(box(0.18, 0.12, 0.18), mat('#d07a8c'), L.table - 0.15, 0.42, L.z - 0.3, building)
+    if (L.pong > L.sofaB + 3) {
+      mesh(box(2.74, 0.06, 1.52), mat('#2f6f5e'), L.pong, 0.76, L.z, building)
+      mesh(box(2.74, 0.065, 0.03), mat('#f5f5f4'), L.pong, 0.765, L.z, building)
+      mesh(box(0.03, 0.16, 1.6), mat('#e7e5e4', { transparent: true, opacity: 0.8 }), L.pong, 0.86, L.z, building)
+      for (const [dx, dz] of [[-1.2, -0.6], [1.2, -0.6], [-1.2, 0.6], [1.2, 0.6]]) mesh(box(0.06, 0.74, 0.06), mat(pal.leg), L.pong + dx, 0.37, L.z + dz, building)
+    }
+    plant(HALL + 0.5, z0 + 3.1)
+    plant(W - 0.6, z0 + 3.1)
+  }
+  // Where a break in the lounge is taken: a seat on a sofa, or an end of the table.
+  function loungeSpots() {
+    if (plan.lounge === undefined) return []
+    const L = loungeAt(plan.lounge, plan.W)
+    // The walk line runs just in front of the last corridor, clear of the furniture.
+    const room = z => ({ door: HALL / 2, aisle: z, corr: z, row: 'lounge' })
+    const seat = (x, z, faceX) => ({ kind: 'sofa', x, z, room: room(plan.lounge + 0.5), face: [faceX, z] })
+    const spots = [seat(L.sofaA + 0.05, L.z - 0.45, L.table), seat(L.sofaA + 0.05, L.z + 0.45, L.table), seat(L.sofaB - 0.05, L.z - 0.45, L.table), seat(L.sofaB - 0.05, L.z + 0.45, L.table)]
+    if (L.pong > L.sofaB + 3) {
+      spots.push({ kind: 'pong', x: L.pong - 1.75, z: L.z, room: room(plan.lounge + 0.5), face: [L.pong, L.z] })
+      spots.push({ kind: 'pong', x: L.pong + 1.75, z: L.z, room: room(plan.lounge + 0.5), face: [L.pong, L.z] })
+    }
+    return spots
+  }
+
+  // The whiteboard on the back wall: the session's live numbers, in marker.
+  const boardCanvas = document.createElement('canvas')
+  boardCanvas.width = 512
+  boardCanvas.height = 256
+  const boardTex = new THREE.CanvasTexture(boardCanvas)
+  boardTex.encoding = THREE.sRGBEncoding
+  function whiteboard(W) {
+    const x = W - 2.1
+    mesh(box(2.9, 1.5, 0.06), mat('#cbd5e1'), x, 1.6, 0.05, building)
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 1.4), new THREE.MeshBasicMaterial({ map: boardTex }))
+    face.position.set(x, 1.6, 0.085)
+    building.add(face)
+    mesh(box(2.4, 0.05, 0.1), mat('#94a3b8'), x, 0.83, 0.1, building)
+    drawBoard()
+  }
+  function drawBoard() {
+    const g = boardCanvas.getContext('2d')
+    g.fillStyle = '#fbfbf9'
+    g.fillRect(0, 0, 512, 256)
+    g.font = '600 30px ui-rounded, "Comic Sans MS", system-ui, sans-serif'
+    g.fillStyle = '#1e293b'
+    g.fillText('Today', 24, 44)
+    const c = view?.counts ?? { running: 0, waiting: 0, done: 0, failed: 0 }
+    const asks = view?.agents.filter(isAsking).length ?? 0
+    const rows = [['needs you', asks, '#ea580c'], ['running', c.running, '#16a34a'], ['waiting', c.waiting, '#b45309'], ['done', c.done, '#7c3aed'], ['failed', c.failed, '#dc2626']]
+    const most = Math.max(1, ...rows.map(r => r[1]))
+    g.font = '500 21px ui-rounded, "Comic Sans MS", system-ui, sans-serif'
+    rows.forEach(([name, n, colour], i) => {
+      const y = 82 + i * 34
+      g.fillStyle = '#334155'
+      g.fillText(name, 24, y)
+      g.fillStyle = colour
+      g.fillRect(150, y - 16, Math.max(4, (n / most) * 250), 18)
+      g.fillStyle = '#1e293b'
+      g.fillText(String(n), 410, y)
+    })
+    g.font = '500 18px ui-monospace, Menlo, monospace'
+    g.fillStyle = '#64748b'
+    g.fillText(`≈${fmt(view?.totals.weighted ?? 0)} weighted tokens`, 24, 245)
+    boardTex.needsUpdate = true
+  }
+
+  // A wall clock beside the whiteboard, keeping real time.
+  const clockHands = { hour: null, minute: null }
+  function wallClock(W) {
+    const g = new THREE.Group()
+    g.position.set(W - 4.45, 1.85, 0.06)
+    const disc = mesh(geo('clock', () => new THREE.CylinderGeometry(0.36, 0.36, 0.05, 32)), mat('#f8fafc'), 0, 0, 0, g)
+    disc.rotation.x = Math.PI / 2
+    const rim = mesh(geo('clockRim', () => new THREE.TorusGeometry(0.37, 0.03, 8, 32)), mat(pal.frame), 0, 0, 0.02, g)
+    rim.castShadow = false
+    for (let i = 0; i < 12; i += 1) {
+      const a = (i / 12) * Math.PI * 2
+      mesh(box(0.025, i % 3 ? 0.04 : 0.07, 0.01), mat('#334155'), Math.sin(a) * 0.29, Math.cos(a) * 0.29, 0.03, g).rotation.z = -a
+    }
+    const hand = (len, wid) => {
+      const pivot = new THREE.Group()
+      pivot.position.z = 0.04
+      mesh(box(wid, len, 0.012), mat('#0f172a'), 0, len / 2 - 0.03, 0, pivot)
+      g.add(pivot)
+      return pivot
+    }
+    clockHands.hour = hand(0.18, 0.035)
+    clockHands.minute = hand(0.27, 0.022)
+    building.add(g)
+  }
+  function tickClock() {
+    if (!clockHands.hour) return
+    const d = new Date()
+    const m = d.getMinutes() + d.getSeconds() / 60
+    clockHands.minute.rotation.z = -(m / 60) * Math.PI * 2
+    clockHands.hour.rotation.z = -(((d.getHours() % 12) + m / 60) / 12) * Math.PI * 2
+  }
+
   // ---- desks and people ----------------------------------------------------
+
+  // What a working agent's monitor shows: its tool in a coloured bar, lines of work
+  // under it. Off when it is not at its desk working.
+  const TOOL_HUE = { Read: '#38bdf8', Grep: '#a78bfa', Glob: '#a78bfa', Edit: '#34d399', Write: '#34d399', Bash: '#fbbf24', WebFetch: '#fb923c', Agent: '#f472b6' }
+  function drawScreen(actor, tool) {
+    const key = tool ?? 'off'
+    if (actor.screenKey === key) return
+    actor.screenKey = key
+    const d = actor.desk
+    if (!tool) {
+      d.screen.material = mat(pal.screenOff)
+      return
+    }
+    const g = d.screenCanvas.getContext('2d')
+    g.fillStyle = '#0f172a'
+    g.fillRect(0, 0, 128, 72)
+    g.fillStyle = TOOL_HUE[tool] ?? '#94a3b8'
+    g.fillRect(0, 0, 128, 16)
+    g.fillStyle = '#0f172a'
+    g.font = 'bold 12px ui-monospace, Menlo, monospace'
+    g.fillText(tool, 5, 12)
+    const n = hash(actor.agent.id + key)
+    for (let i = 0; i < 6; i += 1) {
+      g.fillStyle = i % 3 === 0 ? (TOOL_HUE[tool] ?? '#94a3b8') : '#64748b'
+      g.fillRect(6 + ((n >>> i) % 3) * 8, 22 + i * 8, 24 + ((n >>> (i * 3)) % 72), 4)
+    }
+    d.screenTex.needsUpdate = true
+    d.screen.material = d.screenMat
+  }
 
   function makeDesk(a, isBoss) {
     const g = new THREE.Group()
@@ -658,7 +1111,18 @@
     // The monitor faces the chair; its screen lights while its owner works.
     mesh(box(0.12, 0.2, 0.1), mat(pal.monitor), 0.25, 0.88, -0.15, g)
     mesh(box(0.7, 0.42, 0.05), mat(pal.monitor), 0.25, 1.15, -0.2, g)
-    const screen = mesh(box(0.62, 0.34, 0.01), mat(pal.screenOff), 0.25, 1.15, -0.17, g)
+    const screenCanvas = document.createElement('canvas')
+    screenCanvas.width = 128
+    screenCanvas.height = 72
+    const screenTex = new THREE.CanvasTexture(screenCanvas)
+    screenTex.encoding = THREE.sRGBEncoding
+    const screenMat = new THREE.MeshBasicMaterial({ map: screenTex })
+    const screen = mesh(geo('screen', () => new THREE.PlaneGeometry(0.64, 0.36)), mat(pal.screenOff), 0.25, 1.15, -0.172, g)
+    // A keyboard, a mug and a lamp.
+    mesh(box(0.46, 0.02, 0.15), mat(pal.monitor), 0.25, 0.79, 0.12, g)
+    mesh(geo('mug', () => new THREE.CylinderGeometry(0.045, 0.04, 0.1, 12)), mat(SHIRTS[hash(a.id) % SHIRTS.length]), w / 2 - 0.3, 0.83, 0.15, g)
+    mesh(geo('lampArm', () => new THREE.CylinderGeometry(0.015, 0.015, 0.42, 6)), mat(pal.leg), w / 2 - 0.15, 0.99, -0.25, g)
+    mesh(geo('lampHead', () => new THREE.ConeGeometry(0.09, 0.12, 14)), mat('#fde68a', { emissive: '#fcd34d', emissiveIntensity: pal.isDark ? 0.9 : 0.4 }), w / 2 - 0.15, 1.2, -0.2, g)
     // The chair, on the near side.
     const chair = new THREE.Group()
     mesh(box(0.5, 0.08, 0.5), mat(pal.chair), 0, 0.48, 0, chair)
@@ -674,7 +1138,7 @@
     const tray = new THREE.Group()
     tray.position.set(-w / 2 + 0.75, 0.78, 0.05)
     g.add(tray)
-    return { g, screen, papers, tray, chair }
+    return { g, screen, screenCanvas, screenTex, screenMat, papers, tray, chair }
   }
 
   // A person, jointed like one: hips and knees, shoulders and elbows, a neck, hands
@@ -778,11 +1242,21 @@
     actor.tag = h('div', `tag${isBoss ? ' boss' : ''}`)
     actor.tagName = h('div', 'n')
     actor.tagDetail = h('div', 'd')
-    actor.tag.append(actor.tagName, actor.tagDetail)
+    // How full the context window is, as a thin bar under the name.
+    actor.tagCtx = h('div', 'ctx')
+    actor.tagCtxFill = h('i')
+    actor.tagCtx.append(actor.tagCtxFill)
+    actor.tag.append(actor.tagName, actor.tagDetail, actor.tagCtx)
+    // A pulsing orange ring on the floor while it waits on the person.
+    actor.alert = new THREE.Mesh(alertGeo, new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.9, depthWrite: false }))
+    actor.alert.rotation.x = -Math.PI / 2
+    actor.alert.visible = false
+    people.add(actor.alert)
     actor.bubble = h('div', 'bubble')
     labels.append(actor.tag, actor.bubble)
     actor.papersShown = -1
     actor.trayShown = -1
+    actor.screenKey = null
     actor.bubbleKey = null
     actor.placed = false
   }
@@ -790,6 +1264,10 @@
   function dropActor(actor) {
     if (actor.desk) furniture.remove(actor.desk.g)
     if (actor.person) people.remove(actor.person.g)
+    if (actor.alert) {
+      people.remove(actor.alert)
+      actor.alert.material.dispose()
+    }
     actor.tag?.remove()
     actor.bubble?.remove()
   }
@@ -827,13 +1305,16 @@
   // through the door, along the corridor, up or down the hallway, and in through the
   // other room's door. Nobody walks through a wall.
   function route(A, B) {
-    const pts = [[A.x, A.z], [A.x, A.room.aisle]]
+    // A desk in a back row is reached by the lane beside it, past the rows in front.
+    const a = A.lane ?? A.x
+    const b = B.lane ?? B.x
+    const pts = [[A.x, A.z], [a, A.z], [a, A.room.aisle]]
     if (A.room !== B.room) {
       pts.push([A.room.door, A.room.aisle], [A.room.door, A.room.corr])
       if (A.room.row !== B.room.row) pts.push([HALL / 2, A.room.corr], [HALL / 2, B.room.corr])
       pts.push([B.room.door, B.room.corr], [B.room.door, B.room.aisle])
     }
-    pts.push([B.x, B.room.aisle], [B.x, B.z])
+    pts.push([b, B.room.aisle], [b, B.z], [B.x, B.z])
     return pts.filter((p, i) => i === 0 || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-6)
   }
 
@@ -883,6 +1364,29 @@
     return { x: at.x, z: at.z, moving, face, kind: leg.kind }
   }
 
+  // Name tags never pile up: bubbles keep their place, then tags in order of need (the
+  // agent asking you, then working, waiting, the rest; front rows before back), and a
+  // tag that would cover one already placed shrinks to its name.
+  function declutter() {
+    const placed = []
+    const hits = b => placed.some(p => b.x < p.x + p.w && p.x < b.x + b.w && b.y < p.y + p.h && p.y < b.y + b.h)
+    const list = [...actors.values()].filter(a => a.tagAt)
+    for (const a of list) {
+      if (a.bubble.hidden || !a.headAt) continue
+      const w = a.bubble.offsetWidth
+      const hgt = a.bubble.offsetHeight + 5
+      placed.push({ x: a.headAt[0] - w / 2, y: a.headAt[1] - hgt, w, h: hgt })
+    }
+    list.sort((p, q) => p.rank - q.rank || q.tagAt[1] - p.tagAt[1])
+    for (const a of list) {
+      const w = a.tag.offsetWidth
+      const b = { x: a.tagAt[0] - w / 2, y: a.tagAt[1], w, h: a.tag.offsetHeight }
+      const tuck = hits(b)
+      a.tag.classList.toggle('tucked', tuck)
+      placed.push(tuck ? { ...b, h: 18 } : b)
+    }
+  }
+
   function deliver(to) {
     inboxCount.set(to, (inboxCount.get(to) ?? 0) + 1)
   }
@@ -895,7 +1399,13 @@
     return [((tmp.x + 1) / 2) * innerWidth, ((1 - tmp.y) / 2) * innerHeight]
   }
 
+  // Needs you: a tool call of this agent's waits on the person's yes or no.
+  const isAsking = a => Boolean(a.asking) && !isReported(a) && a.shown !== 'stopped'
+  // The context window an agent's model has: a 1M model says so in its id.
+  const windowOf = a => (/\b1m\b|\[1m\]/i.test(a.model ?? '') ? 1_000_000 : 200_000)
+
   function stateOf(a, wall) {
+    if (isAsking(a)) return { cls: 'asking', icon: 'bell', text: `needs you · ${short(a.asking.replace(/^mcp__/, ''), 12)}` }
     if (a.shown === 'running' && wall - a.lastAt > STALL_MS) return { cls: 'quiet', icon: 'clock', text: `quiet ${ago(wall - a.lastAt)}` }
     if (a.shown === 'running') return { cls: 'running', icon: iconFor(a.tool), text: a.tool ? short(a.tool.replace(/^mcp__/, ''), 14) : 'thinking' }
     return (
@@ -925,7 +1435,7 @@
     const trip = walk(actor, dt, now)
     const t = now / 1000 + actor.phase
 
-    desk.screen.material = mat(isWorking && !trip ? pal.screenOn : pal.screenOff, isWorking && !trip ? { emissive: pal.screenOn, emissiveIntensity: 1.1 } : {})
+    drawScreen(actor, isWorking && !trip ? (a.tool ?? 'thinking') : null)
     const sheets = blocksFor(a.weight)
     const lit = isActive(a)
     if (actor.papersShown !== sheets * 2 + (lit ? 1 : 0)) {
@@ -963,8 +1473,14 @@
       const shoulders = isCarrying ? [-0.45, -0.45] : [-c * 0.4, sip ? -0.35 - sip * 0.25 : c * 0.4]
       const elbows = isCarrying ? [-1.05, -1.05] : [-0.25, sip ? -1.7 - sip * 0.6 : -0.25]
       if (trip.kind === 'chat' && !trip.moving) shoulders[0] = -0.3 + Math.sin(t * 2.4) * 0.15 // talking with a hand
-      pose(hips, knees, shoulders, elbows)
-      P.g.position.y = trip.moving ? Math.abs(Math.cos(t * 9)) * 0.035 : 0
+      if (trip.kind === 'pong' && !trip.moving) {
+        shoulders[1] = -0.9 + Math.sin(t * 6) * 0.6 // the bat hand swings
+        elbows[1] = -0.8
+      }
+      const isSofa = trip.kind === 'sofa' && !trip.moving
+      if (isSofa) pose([-Math.PI / 2, -Math.PI / 2], [Math.PI / 2, Math.PI / 2], [-0.2, -0.2], [-0.9, -0.9])
+      else pose(hips, knees, shoulders, elbows)
+      P.g.position.y = isSofa ? -0.4 : trip.moving ? Math.abs(Math.cos(t * 9)) * 0.035 : 0
       P.head.rotation.x = sip ? -0.15 * sip : 0
       P.head.rotation.y = trip.kind === 'chat' && !trip.moving ? Math.sin(t * 0.9) * 0.15 : 0
     } else {
@@ -975,7 +1491,8 @@
       const typing = isWorking ? Math.sin(t * 16) * 0.07 : 0
       const sitHips = [-Math.PI / 2, -Math.PI / 2]
       const sitKnees = [Math.PI / 2, Math.PI / 2]
-      if (isWorking) pose(sitHips, sitKnees, [-0.55 + typing, -0.55 - typing], [-1.05, -1.05])
+      if (isAsking(a)) pose(sitHips, sitKnees, [-0.55, -2.9 + Math.sin(t * 5) * 0.12], [-1.05, -0.15]) // a hand up: a question for you
+      else if (isWorking) pose(sitHips, sitKnees, [-0.55 + typing, -0.55 - typing], [-1.05, -1.05])
       else if (a.shown === 'waiting') pose(sitHips, sitKnees, [-0.15, -0.6], [-0.5, -1.9]) // chin on a hand
       else pose(sitHips, sitKnees, [-0.2, -0.2], [-0.9, -0.9]) // hands in the lap
       P.head.rotation.x = a.shown === 'waiting' ? -0.2 + Math.sin(t * 1.5) * 0.04 : isWorking ? 0.1 + Math.sin(t * 3) * 0.03 : 0
@@ -989,6 +1506,22 @@
     actor.tagDetail.textContent = `${fmt(a.weight)} tok${a.isBackground ? ' · bg' : ''}${a.isOrphan ? ' · ?' : ''}${reportsIn ? ` · ${reportsIn} report${reportsIn === 1 ? '' : 's'} in` : ''}`
     actor.tag.className = `tag${a.id === 'main' ? ' boss' : ''}${a.shown === 'done' || a.shown === 'stopped' ? ' faded' : ''}${a.shown === 'failed' ? ' failed' : ''}`
     actor.tag.style.transform = `translate(${Math.round(tagAt[0])}px, ${Math.round(tagAt[1])}px) translate(-50%, 0)`
+    actor.tagAt = tagAt
+    const ctx = a.context > 0 ? Math.min(1, a.context / windowOf(a)) : 0
+    const ctxKey = ctx ? Math.round(ctx * 100) : -1
+    if (actor.ctxKey !== ctxKey) {
+      actor.ctxKey = ctxKey
+      actor.tagCtx.hidden = !ctx
+      actor.tagCtx.className = `ctx${ctx > 0.85 ? ' hot' : ctx > 0.6 ? ' warm' : ''}`
+      actor.tagCtxFill.style.width = `${Math.max(3, ctxKey)}%`
+    }
+    const asks = isAsking(a)
+    actor.alert.visible = asks
+    if (asks) {
+      actor.alert.position.set(P.g.position.x, 0.07, P.g.position.z)
+      actor.alert.scale.setScalar(1 + Math.sin(now / 180) * 0.12)
+      actor.alert.material.opacity = 0.55 + Math.sin(now / 180) * 0.35
+    }
 
     const headY = trip ? 2.1 : 1.85
     const headAt = toScreen(P.g.position.x, headY + P.g.position.y, P.g.position.z)
@@ -997,6 +1530,8 @@
       : trip.kind === 'coffee' ? { cls: 'brief', icon: 'coffee', text: 'coffee' }
       : trip.kind === 'chat' ? { cls: 'brief', icon: 'chat', text: 'chat' }
       : trip.kind === 'stroll' ? { cls: 'brief', icon: 'book', text: 'break' }
+      : trip.kind === 'sofa' ? { cls: 'brief', icon: 'coffee', text: 'lounge' }
+      : trip.kind === 'pong' ? { cls: 'brief', icon: 'dots', text: 'ping-pong' }
       : { cls: trip.kind === 'report' ? (a.shown === 'failed' ? 'failed' : 'report') : 'brief', icon: trip.kind === 'report' && a.shown === 'failed' ? 'fail' : 'file', text: trip.kind === 'report' ? 'report' : 'brief' }
     const bubbleKey = s ? `${s.cls}|${s.icon}|${s.text}` : ''
     if (actor.bubbleKey !== bubbleKey) {
@@ -1008,6 +1543,8 @@
       }
     }
     actor.bubble.style.transform = `translate(${Math.round(headAt[0])}px, ${Math.round(headAt[1])}px) translate(-50%, -100%)`
+    actor.headAt = headAt
+    actor.rank = asks ? 0 : a.shown === 'running' ? 1 : a.shown === 'waiting' ? 2 : a.id === 'main' ? 2 : 3
 
     // The hit box: the person and the desk together, on screen.
     // While walking it is the person alone, so a walker is picked where they are.
@@ -1045,18 +1582,27 @@
       }
     }
     const top = hud.bar.offsetHeight + 8
-    const bottom = hud.legend.offsetHeight + 28
+    // The replay bar and zoom buttons sit just above the legend, whatever it wraps to.
+    const above = `${hud.legend.offsetHeight + 24}px`
+    if (replay.bar.style.bottom !== above) {
+      replay.bar.style.bottom = above
+      el('zoom').style.bottom = above
+    }
+    const bottom = hud.legend.offsetHeight + 28 + (replay.bar.hidden ? 0 : replay.bar.offsetHeight + 8)
     // An open panel on the right takes its width out of the stage.
     const side = !panel.hidden && innerWidth > 560 ? panel.offsetWidth : 0
     const avail = innerWidth - side
     const roomW = avail - 24
     const roomH = Math.max(100, innerHeight - top - bottom)
-    const scale = Math.min(roomW / (maxX - minX), roomH / (maxY - minY)) * zoom
+    const base = Math.min(roomW / (maxX - minX), roomH / (maxY - minY))
+    const scale = base * zoom
     const cx = (minX + maxX) / 2
     const cy = (minY + maxY) / 2
-    camera.left = cx - avail / 2 / scale
+    lastFit = { base, cx, cy, avail, mid: top + roomH / 2, w: maxX - minX, h: maxY - minY }
+    clampPan()
+    camera.left = cx + pan[0] - avail / 2 / scale
     camera.right = camera.left + innerWidth / scale
-    camera.top = cy + (top + roomH / 2) / scale
+    camera.top = cy + pan[1] + (top + roomH / 2) / scale
     camera.bottom = camera.top - innerHeight / scale
     camera.updateProjectionMatrix()
   }
@@ -1071,7 +1617,7 @@
     previous = now
     if (isDemo) {
       const next = Demo.at(Date.now())
-      if (!view || next.updatedAt !== view.updatedAt) apply(next)
+      if (!latest || next.updatedAt !== latest.updatedAt) source(next)
     }
     if (renderer) {
       const size = renderer.getSize(new THREE.Vector2())
@@ -1080,12 +1626,17 @@
     }
     if (builtKey !== plan.key) build()
     fitCamera()
+    if (focusId) flyToFocus()
     boxes = []
     const wall = Date.now()
     for (const actor of actors.values()) animate(actor, dt, now, wall)
+    declutter()
+    tickClock()
     for (const r of plan.rooms) {
       const s = signs.get(r.id)
       if (!s) continue
+      // Zoomed in, a team's sign on its wall reads by itself: the floating one goes.
+      s.hidden = r.kind !== 'boss' && zoom >= 1.6
       const at = toScreen(r.x + r.w / 2, r.kind === 'boss' ? 2.45 : PART_H + 0.25, r.z + 0.05)
       s.style.transform = `translate(${Math.round(at[0])}px, ${Math.round(at[1])}px) translate(-50%, -100%)`
     }
@@ -1106,11 +1657,60 @@
 
   // ---- HUD, tooltip, summary -----------------------------------------------
 
+  // ---- sound: a chime when an agent needs you ------------------------------
+
+  const SOUND_KEY = 'basivo-world-sound'
+  let isSoundOn = localStorage.getItem(SOUND_KEY) !== 'off'
+  let audio = null
+  let askedBefore = new Set()
+  function markSound() {
+    el('sound').setAttribute('aria-pressed', String(isSoundOn))
+    el('sound').setAttribute('aria-label', isSoundOn ? 'Mute the needs-you chime' : 'Turn on the needs-you chime')
+  }
+  // Browsers let a page make sound only after a click or key, so the chime wakes then.
+  const wake = () => {
+    audio ??= new (window.AudioContext || window.webkitAudioContext)()
+    if (audio.state === 'suspended') void audio.resume()
+  }
+  addEventListener('pointerdown', wake, { once: true })
+  addEventListener('keydown', wake, { once: true })
+  function chime() {
+    if (!isSoundOn || !audio || audio.state !== 'running' || isDemo) return
+    const t = audio.currentTime
+    for (const [i, f] of [880, 1320].entries()) {
+      const o = audio.createOscillator()
+      const g = audio.createGain()
+      o.frequency.value = f
+      g.gain.setValueAtTime(0.0001, t + i * 0.16)
+      g.gain.exponentialRampToValueAtTime(0.12, t + i * 0.16 + 0.02)
+      g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.16 + 0.5)
+      o.connect(g).connect(audio.destination)
+      o.start(t + i * 0.16)
+      o.stop(t + i * 0.16 + 0.55)
+    }
+  }
+  el('sound').addEventListener('click', () => {
+    isSoundOn = !isSoundOn
+    localStorage.setItem(SOUND_KEY, isSoundOn ? 'on' : 'off')
+    markSound()
+    wake()
+    chime()
+  })
+  markSound()
+
   function renderHud() {
     if (!view) return
     const c = view.counts
     const helpers = c.all - 1
+    const asking = view.agents.filter(isAsking)
     const parts = [`${helpers} helper${helpers === 1 ? '' : 's'}`, `${c.running} running`, `${c.waiting} waiting`]
+    if (asking.length) parts.unshift(`${asking.length} need${asking.length === 1 ? 's' : ''} you`)
+    const title = asking.length ? `(${asking.length}) needs you · basivo world` : 'basivo world'
+    if (document.title !== title) document.title = title
+    // A soft chime when someone new raises a hand, only for live data, never in a replay.
+    const askIds = new Set(asking.map(a => a.id))
+    if (replayAt === null && [...askIds].some(id => !askedBefore.has(id))) chime()
+    askedBefore = askIds
     if (c.done) parts.push(`${c.done} done`)
     if (c.failed) parts.push(`${c.failed} failed`)
     if (c.maxDepth > 1) parts.push(`depth ${c.maxDepth}`)
@@ -1118,10 +1718,11 @@
     const text = parts.join(' · ')
     if (hud.stats.dataset.text !== text) {
       hud.stats.dataset.text = text
+      drawBoard()
       hud.stats.replaceChildren(
         ...parts.map(p => {
           const [num, ...rest] = p.split(' ')
-          const chip = h('span', 'stat')
+          const chip = h('span', / you$/.test(p) ? 'stat ask' : 'stat')
           chip.append(h('b', '', num), rest.join(' '))
           return chip
         }),
@@ -1139,7 +1740,8 @@
   function renderStatus() {
     const s = hud.status
     s.dataset.mode = mode
-    if (mode === 'demo') s.textContent = 'Demo · sample data, not a live session'
+    if (replayAt !== null && history[replayAt]) s.textContent = `Replay · ${clockOf(history[replayAt].updatedAt)}`
+    else if (mode === 'demo') s.textContent = 'Demo · sample data, not a live session'
     else if (mode === 'connecting') s.textContent = 'Waiting for Claude Code · run /world in your session'
     else if (mode === 'lost') s.textContent = 'Lost the session’s state file'
     else if (view) {
@@ -1171,6 +1773,7 @@
       ['doing', a.shown === 'running' ? (a.tool ?? 'thinking') : '—'],
       ['room', plan.seats.get(a.id)?.room.name ?? '—'],
       ['model', a.model ?? '—'],
+      ['context', a.context > 0 ? `${fmt(a.context)} of ${fmt(windowOf(a))} (${Math.round((a.context / windowOf(a)) * 100)}%)` : '—'],
       ['reports to', a.isOrphan ? 'not seen' : parent ? nameOf(parent) : '—'],
       ['reports in', String(inboxCount.get(a.id) ?? 0)],
       ['tools', String(a.toolCalls)],
@@ -1211,6 +1814,7 @@
   }
 
   function nowLine(a, wall) {
+    if (isAsking(a)) return { icon: 'bell', head: `Needs you: may it run ${a.asking.replace(/^mcp__/, '')}?`, sub: a.what ?? 'Answer the permission prompt in your Claude Code session.', isCode: Boolean(a.what) }
     if (a.shown === 'running' && wall - a.lastAt > STALL_MS) return { icon: 'clock', head: `Quiet for ${ago(wall - a.lastAt)}`, sub: 'One long request, most likely: thinking, not stuck.' }
     if (a.shown === 'running') return a.tool ? { icon: iconFor(a.tool), head: a.tool.replace(/^mcp__/, ''), sub: a.what ?? '', isCode: true } : { icon: 'think', head: 'Thinking', sub: 'Between tool calls: the model is writing.' }
     const kids = view?.agents.filter(k => k.parentId === a.id && isActive(k) && !k.isBackground) ?? []
@@ -1442,11 +2046,90 @@
     return best
   }
 
+  // Zoom by a factor, keeping the point under (px, py) where it is on screen.
+  function zoomAt(factor, px, py) {
+    const f = lastFit
+    const z2 = Math.max(0.6, Math.min(4, zoom * factor))
+    if (!f) {
+      zoom = z2
+      return
+    }
+    const s1 = f.base * zoom
+    const s2 = f.base * z2
+    const u = f.cx + pan[0] - f.avail / 2 / s1 + px / s1
+    const v = f.cy + pan[1] + f.mid / s1 - py / s1
+    pan[0] = u - f.cx + (f.avail / 2 - px) / s2
+    pan[1] = v - f.cy - (f.mid - py) / s2
+    zoom = z2
+    clampPan()
+  }
+  // Move the view by a drag of (dx, dy) pixels.
+  function panBy(dx, dy) {
+    if (!lastFit) return
+    const s = lastFit.base * zoom
+    pan[0] -= dx / s
+    pan[1] += dy / s
+    clampPan()
+  }
+  // Never lose the building: the further in, the further you may move; at the full
+  // view, none.
+  function clampPan() {
+    const f = lastFit
+    if (!f) return
+    const k = Math.max(0, 1 - 1 / zoom)
+    pan[0] = Math.max(-f.w / 2 * k, Math.min(f.w / 2 * k, pan[0]))
+    pan[1] = Math.max(-f.h / 2 * k, Math.min(f.h / 2 * k, pan[1]))
+  }
+  function resetView() {
+    yaw = Math.PI / 4
+    zoom = 1
+    pan[0] = pan[1] = 0
+  }
+  const stageCentre = () => [(lastFit?.avail ?? innerWidth) / 2, lastFit?.mid ?? innerHeight / 2]
+
+  // Fingers on the canvas, for a two-finger pinch and move.
+  const touches = new Map()
+  let pinch = null
+  const pinchOf = () => {
+    const [a, b] = [...touches.values()]
+    return { d: Math.hypot(a[0] - b[0], a[1] - b[1]), x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 }
+  }
+
+  canvas.addEventListener('contextmenu', e => e.preventDefault())
   canvas.addEventListener('pointerdown', e => {
-    drag = { x: e.clientX, yaw, moved: false }
     canvas.setPointerCapture(e.pointerId)
+    if (e.pointerType === 'touch') {
+      touches.set(e.pointerId, [e.clientX, e.clientY])
+      if (touches.size === 2) {
+        drag = null
+        pinch = pinchOf()
+        return
+      }
+    }
+    const moving = e.shiftKey || e.button === 1 || e.button === 2
+    drag = { x: e.clientX, y: e.clientY, yaw, moved: false, pan: moving }
   })
   canvas.addEventListener('pointermove', e => {
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, [e.clientX, e.clientY])
+    if (pinch && touches.size === 2) {
+      const now = pinchOf()
+      if (pinch.d > 0) zoomAt(now.d / pinch.d, now.x, now.y)
+      panBy(now.x - pinch.x, now.y - pinch.y)
+      pinch = now
+      return
+    }
+    if (drag?.pan) {
+      const dx = e.clientX - drag.x
+      const dy = e.clientY - drag.y
+      if (Math.hypot(dx, dy) > 3) drag.moved = true
+      if (drag.moved) {
+        canvas.classList.add('dragging')
+        panBy(dx, dy)
+        drag.x = e.clientX
+        drag.y = e.clientY
+      }
+      return
+    }
     if (drag) {
       const dx = e.clientX - drag.x
       if (Math.abs(dx) > 3) drag.moved = true
@@ -1459,7 +2142,22 @@
     pointer = [e.clientX, e.clientY]
     hovered = hitAt(...pointer)
   })
+  const lift = e => {
+    touches.delete(e.pointerId)
+    if (touches.size < 2 && pinch) {
+      pinch = null
+      drag = null
+      return true
+    }
+    return false
+  }
+  canvas.addEventListener('pointercancel', e => {
+    lift(e)
+    drag = null
+    canvas.classList.remove('dragging')
+  })
   canvas.addEventListener('pointerup', e => {
+    if (lift(e)) return
     const wasDrag = drag?.moved
     drag = null
     canvas.classList.remove('dragging')
@@ -1476,19 +2174,27 @@
     'wheel',
     e => {
       e.preventDefault()
-      zoom = Math.max(0.6, Math.min(3, zoom * Math.exp(-e.deltaY * 0.0015)))
+      zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY)
     },
     { passive: false },
   )
-  canvas.addEventListener('dblclick', () => {
-    yaw = Math.PI / 4
-    zoom = 1
-  })
+  canvas.addEventListener('dblclick', resetView)
+  el('zoom-in').addEventListener('click', () => zoomAt(1.4, ...stageCentre()))
+  el('zoom-out').addEventListener('click', () => zoomAt(1 / 1.4, ...stageCentre()))
+  el('zoom-fit').addEventListener('click', resetView)
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       follow(null)
       hovered = null
     }
+    if (e.target.closest?.('input, textarea, [contenteditable]')) return
+    if (e.key === '/') {
+      e.preventDefault()
+      find.q.focus()
+    }
+    if (e.key === '+' || e.key === '=') zoomAt(1.4, ...stageCentre())
+    if (e.key === '-' || e.key === '_') zoomAt(1 / 1.4, ...stageCentre())
+    if (e.key === '0') resetView()
   })
 
   // ---- start ---------------------------------------------------------------

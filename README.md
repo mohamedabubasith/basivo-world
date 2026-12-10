@@ -8,8 +8,8 @@ doing right now, and what it is costing you.
 When Claude delegates, it spawns helpers, and helpers can spawn their own. In the terminal
 all you see is a spinner. basivo-world shows the crew: a live tree in a pane beside your
 chat, and a 3D office in your browser. Main is the boss, in a cabin of
-its own; each manager's helpers share a room. A helper takes the job at its manager's
-desk, walks through the corridors to its room, works there, and walks the report back.
+its own; helpers doing the same kind of work share a room. A helper takes the job at its
+manager's desk, walks through the corridors to its room, works there, and walks the report back.
 
 ## Install
 
@@ -46,21 +46,32 @@ crew, and says so in the corner — demo data is never shown as live.
 | What you see | What it means |
 | :- | :- |
 | **The glass cabin** | The boss: main, your session, at the big desk with the bookshelf, in a dark suit, white shirt and violet tie. |
-| **A room** | A department: one manager's helpers, one desk each. The sign says whose: "Main office" reports straight to the boss, "Reviewer team" to the reviewer. |
+| **A room** | A kind of work: Frontend, Tests, Docs, Review… one desk each, a big team as a block of desks, never one long line. Haiku names each new helper's group from its task, in the background a moment after it starts (one small Haiku call per batch of new helpers, billed to your Claude usage like any request). Until it answers, or if it can't, the helper sits with its type. Rooms appear, grow and close as groups come and go. The sign is on the room's back wall, in the team's colour. |
+| **The office** | Glass partitions, a carpet per team, a lamp's pool of light over each desk, an oak-floored hallway, a kitchen and a lounge at the front. The windows follow the real time of day in the light theme. |
 | A person at a desk | One agent. Same shirt colour for the same agent type, so you learn to spot the reviewer. |
-| **Screen on, typing**, tool in the bubble | Working, and on what: search, edit, shell, web, a helper, an MCP tool. |
+| **Screen on, typing**, tool in the bubble | Working, and on what: search, edit, shell, web, a helper, an MCP tool. Zoom in and the screen shows the tool too, in its colour. |
+| **Hand up, orange ring**, "needs you" | A permission prompt is waiting on your yes or no. The stats bar and the tab title count them, and a soft chime rings (the bell button mutes it). |
 | **Hourglass**, screen off | Waiting on helpers it spawned. Not busy — blocked. |
 | **Clock** in the bubble | Quiet for 90s or more. Usually one long request thinking; not necessarily stuck. |
 | **Walking in with a paper** ("brief") | Just spawned: it took the job at its manager's desk and is walking the corridors to its own. |
 | **Walking back with a paper** ("report") | Done (or ✗ failed): it hands the report in at its manager's desk, and the paper joins the stack there. |
-| **Coffee, a chat, the bookshelf** | Idle or finished, on a break. Nobody who is working or waiting leaves their desk. |
+| **Coffee, a chat, the sofa, ping-pong** | Idle or finished, on a break, in the hallway, a colleague's desk or the lounge along the front. Nobody who is working or waiting leaves their desk. |
+| **Bar under the name** | How full its context window is: green, amber past 60%, red past 85%. |
+| **The whiteboard** | The session's numbers, live: needs you, running, waiting, done, failed. The wall clock beside it keeps real time. |
 | **Paper on a desk** | Cost: one sheet per ×10 cost-weighted tokens. The second stack on a manager's desk is reports in. |
 | `bg` on the name tag | A background helper, which doesn't block its manager. |
-| `?` on the name tag | Its spawner was never seen (say, it started before a reload). It sits in the main office and reports to no one, never a guessed manager. |
+| `?` on the name tag | Its spawner was never seen (say, it started before a reload). It reports to no one, never a guessed manager. |
 
-Drag to turn the building, scroll to zoom, double-click to reset. The sun/moon button
-in the corner switches day and night, and the page remembers your choice; until you
+Drag to turn the building. Zoom with the wheel (toward the pointer), the + and −
+buttons or keys, or a two-finger pinch; Shift-drag, right-drag or two fingers move the
+view; the corners button, `0` or a double-click shows the whole office again. The
+sun/moon button switches day and night, and the page remembers your choice; until you
 choose, it follows your system.
+
+**Find** (`/`) any agent by name, type or job: pick one and the camera flies to it and
+follows it. **Replay**: the slider at the bottom steps back through everything the page
+has seen since it opened; play runs it forward, "Back to live" returns. The history
+lives in the tab, so a reload starts it again.
 
 **Click anyone** and a panel opens on the right and follows them live, the way Claude
 Code shows its own work: the prompt they were given (`>`), their thinking as it streams
